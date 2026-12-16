@@ -1,6 +1,7 @@
 import type { Action, Atom, AtomState, Computed } from '../core'
 import {
   _enqueue,
+  _read,
   action,
   atom,
   computed,
@@ -240,17 +241,19 @@ export function withSearchParams<T = string>(
         let frame = top()
         let prevFrame = _getPrevFrame(frame)
         if (
-          frame === frame.root.store.get(target) &&
+          frame === _read(target) &&
           frame.pubs[1]?.state === prevFrame?.pubs[1]?.state &&
           isSubpath(urlAtom().pathname, path)
         ) {
           const value = serialize(state)
-          const sp = searchParamsAtom()
-          if (value === undefined) {
-            if (key in sp) searchParamsAtom.del(key, replace)
-          } else if (sp[key] !== value) {
-            searchParamsAtom.set(key, value, replace)
-          }
+          _enqueue(() => {
+            const sp = searchParamsAtom()
+            if (value === undefined) {
+              if (key in sp) searchParamsAtom.del(key, replace)
+            } else if (sp[key] !== value) {
+              searchParamsAtom.set(key, value, replace)
+            }
+          }, 'hook')
         }
         target()
       }),

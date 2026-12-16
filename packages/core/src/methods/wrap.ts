@@ -3,6 +3,12 @@ import { STACK, top } from '../core'
 import { type Fn, throwAbort } from '../utils'
 import { isAbort, noop } from '../utils'
 import { type AbortSubscription, abortVar } from './abortVar'
+import { variable } from './variable'
+
+/** @private */
+export let _wrapVar = /* @__PURE__ */ variable<((callback: Fn) => Fn) | null>(
+  '_wrap',
+)
 
 /**
  * Preserves Reatom's reactive context across async boundaries or function
@@ -55,19 +61,22 @@ export let wrap: {
   target: T,
   frame = top(),
 ): T extends Fn ? ReturnType<T> : Promise<Awaited<T>> => {
+  // `context.reset()` swaps the root only on the context frame (`root.frame`):
+  // a frame created before the reset, like an action call, keeps the old one.
   let { root } = frame
 
   if (typeof target === 'function') {
     abortVar.throwIfAborted(frame)
 
-    return function wrap(...params: any) {
+    let wrapped = function wrap(...params: any) {
       return frame.run(() => {
-        if (root !== frame.root) throwAbort('context reset')
+        if (root !== root.frame.root) throwAbort('context reset')
         abortVar.throwIfAborted(frame)
         // @ts-expect-error
         return target(...params)
       })
-    } as any
+    }
+    return (_wrapVar.first(frame)?.(wrapped) ?? wrapped) as any
   }
 
   if (!(target instanceof Promise)) target = Promise.resolve(target) as T
@@ -99,7 +108,7 @@ export let wrap: {
 
       let value = await target
 
-      if (root !== frame.root) throwAbort('context reset')
+      if (root !== root.frame.root) throwAbort('context reset')
 
       seal(() => resolve(value))
     } catch (error) {

@@ -14,6 +14,7 @@ Use this skill when implementing or explaining Reatom v1001. Treat [REFERENCE.md
 3. For deep async flows (`wrap`, `withAsyncData`, `withAbort`, sampling, Suspense), switch to the `reatom-async` skill.
 4. For `@reatom/jsx` (native DOM JSX, mount, props, css prop), switch to the `reatom-jsx` skill.
 5. For pull requests, reviews, or skeptic validation of agent output, switch to the `reatom-review` skill.
+6. For designing, reworking, or replacing a helper, extension, or public API, switch to the `reatom-api-design` skill.
 
 ## Section map
 
@@ -26,6 +27,8 @@ Use this map to open only the relevant parts of [REFERENCE.md](REFERENCE.md):
 | Async context after await / callbacks   | **wrap** rules                            |
 | Collections, boolean, route helpers     | Primitives quick usage                    |
 | Nested reactive fields                  | Atomization                               |
+| Subscribe error callback                | Subscribe error listener                  |
+| Logging, log.label, log.state           | Full SPA example (logging setup)          |
 | Hooks, connect/disconnect, lazy work    | Lifecycle and extension hooks             |
 | DOM / external events                   | Event sampling and orchestration          |
 | Hot derivations                         | Memoization: **memo** and **memoKey**     |
@@ -49,5 +52,6 @@ Deeper recipes and adapter docs live on [v1001.reatom.dev](https://v1001.reatom.
 - Derived state in `computed`; side effects in `effect` with explicit lifetime (route loader, init action, or mount scope — not unscoped module effects for feature work).
 - Forms (fields, validation, submit) through `reatomForm` / `reatomField` instead of hand-rolled per-field atoms and submit actions.
 - Route data through `reatomRoute` loaders; navigation with `.go(...)`, links with `.path(...)`.
+- Theme preferences: use `themeAtom` for light/dark/system selection and root CSS `color-scheme` sync, `themeAtom.resolved()` for the effective scheme, and CSS `light-dark()` for custom colors; compose persistence in the application.
 
 When the reference and local examples disagree, prefer the reference and fix the example if it is wrong.

@@ -1,4 +1,5 @@
-import { describe, expect, test, vi, viTest } from 'test'
+import type { StandardSchemaV1 } from '@standard-schema/spec'
+import { describe, expect, test, vi } from 'test'
 import { z } from 'zod'
 
 import {
@@ -219,6 +220,37 @@ test(`value atom should be writable`, async () => {
   expect(field()).toBe(null)
 })
 
+test('value recomputes when the state returns to an earlier value', () => {
+  const textField = reatomField('120', { name: 'returningText' })
+  textField.change('140')
+  textField.set('120')
+  expect(textField.value()).toBe('120')
+
+  const numberField = reatomField<number, string>(120, {
+    name: 'returningNumber',
+    fromState: String,
+    toState: Number,
+  })
+  numberField.change('140')
+  numberField.set(120)
+  expect(numberField.value()).toBe('120')
+
+  const subscribedField = reatomField('120', { name: 'returningSubscribed' })
+  const unsubscribe = subscribedField.value.subscribe(() => {})
+  subscribedField.change('140')
+  subscribedField.set('120')
+  expect(subscribedField.value()).toBe('120')
+  unsubscribe()
+
+  const abortingField = reatomField(1, {
+    name: 'returningAborting',
+    fromState: String,
+    toState: (value: string) => (value === '-' ? throwAbort() : Number(value)),
+  })
+  abortingField.change('-')
+  expect(abortingField.value()).toBe('-')
+})
+
 test('toState abort', () => {
   const numberField = reatomField(0, {
     fromState: (state) => state.toString(),
@@ -296,7 +328,7 @@ test(`validation concurrency`, async () => {
 })
 
 // FIXME see #1235
-viTest.skip(`validation concurrency with conditional debounce`, async () => {
+test.skip(`validation concurrency with conditional debounce`, async () => {
   const TAKEN_NAME = 'taken_name'
 
   const nameField = reatomField('', {
@@ -573,6 +605,47 @@ describe(`standard schema validation`, () => {
       validating: undefined,
     })
   })
+
+  // Effect's `Schema.toStandardSchemaV1` returns a function with `~standard`
+  const callableMin100 = () => {
+    const call = vi.fn(() => undefined)
+    const schema: StandardSchemaV1<number> = Object.assign(call, {
+      '~standard': {
+        version: 1 as const,
+        vendor: 'test',
+        validate: (value: unknown) =>
+          typeof value === 'number' && value >= 100
+            ? { value }
+            : { issues: [{ message: 'min' }] },
+      },
+    })
+    return { schema, call }
+  }
+
+  test('callable schema as the validate option', () => {
+    const { schema, call } = callableMin100()
+    const field = reatomField(123, { name: 'field', validate: schema })
+
+    field.validation.trigger()
+    notify()
+    expect(field.validation().error).toBeUndefined()
+
+    field.change(50)
+    field.validation.trigger()
+    notify()
+    expect(field.validation().error).toBe('min')
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  test('callable schema returned from a validate callback', () => {
+    const { schema, call } = callableMin100()
+    const field = reatomField(50, { name: 'field', validate: () => schema })
+
+    field.validation.trigger()
+    notify()
+    expect(field.validation().error).toBe('min')
+    expect(call).not.toHaveBeenCalled()
+  })
 })
 
 test('reactivity of own meta', async () => {
@@ -643,7 +716,7 @@ describe(`reactivity of validate function`, () => {
     expect(confirmField.validation.errors()).toHaveLength(0)
   })
 
-  viTest.skip('concurrency', async () => {
+  test.skip('concurrency', async () => {
     const burgerField = reatomField('Hamburger', 'burgerField')
 
     const fetchBurgerCookingTime = async (burger: string) => {

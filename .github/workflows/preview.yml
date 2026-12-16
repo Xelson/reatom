@@ -25,7 +25,7 @@ jobs:
       - uses: actions/github-script@v8
         id: script
         env:
-          PACKAGE_FILE_REGEX: ^packages\/(?:core|react)\/
+          PACKAGE_FILE_REGEX: ^packages\/(?:core|react|jsx|vite)\/
 
         with:
           retries: 3
@@ -87,7 +87,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '24.2'
+          node-version: '24.21'
 
       - name: Setup pnpm
         uses: pnpm/action-setup@1e1c8eafbd745f64b1ef30a7d7ed7965034c486c
@@ -99,10 +99,10 @@ jobs:
         run: pnpm install
 
       - name: Build packages
-        run: pnpm --filter @reatom/react run build
+        run: pnpm --filter @reatom/react --filter @reatom/jsx --filter @reatom/vite run build
 
       - name: Publish packages
-        run: pnpm dlx pkg-pr-new publish packages/core packages/react --packageManager=pnpm --pnpm
+        run: pnpm dlx pkg-pr-new publish packages/core packages/react packages/jsx packages/vite --packageManager=pnpm --pnpm
 
   publish-pr:
     timeout-minutes: 1
@@ -117,7 +117,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '24.2'
+          node-version: '24.21'
 
       - name: Setup pnpm
         uses: pnpm/action-setup@1e1c8eafbd745f64b1ef30a7d7ed7965034c486c
@@ -129,7 +129,7 @@ jobs:
         run: pnpm install
 
       - name: Build packages
-        run: pnpm --filter @reatom/react run build
+        run: pnpm --filter @reatom/react --filter @reatom/jsx --filter @reatom/vite run build
 
       - name: Publish packages
-        run: pnpm dlx pkg-pr-new publish packages/core packages/react --packageManager=pnpm --pnpm
+        run: pnpm dlx pkg-pr-new publish packages/core packages/react packages/jsx packages/vite --packageManager=pnpm --pnpm

@@ -1,6 +1,7 @@
 import type { Action, Atom, AtomLike, Computed } from '../core'
 import {
   _createGlobal,
+  _read,
   action,
   atom,
   bind,
@@ -250,13 +251,13 @@ export let withAsync: {
         computed(state = 0) {
           if (target.__reatom.reactive) {
             ifChanged(target, () => {
-              const targetFrame = top().root.store.get(target)
+              const targetFrame = _read(target)
               const cacheState = targetFrame && cacheVar.first(targetFrame)
               if (!cacheState) state++
             })
           } else {
             const calls = getCalls(target as Action)
-            const targetFrame = top().root.store.get(target)
+            const targetFrame = _read(target)
             const cacheState = targetFrame && cacheVar.first(targetFrame)
             if (calls.length !== 0 && !cacheState) {
               state += calls.length
@@ -384,7 +385,13 @@ export let withAsync: {
     }
 
     return target.extend(
-      withMiddleware(() => asyncMiddleware),
+      // For actions, run outermost so the tracked promise is the final payload,
+      // even if later extensions (e.g. `withAbort`) replace it; otherwise
+      // `pending` and `status` would follow different promises.
+      withMiddleware(
+        () => asyncMiddleware,
+        target.__reatom.reactive ? 'invalidation' : 'read',
+      ),
       () => ({
         ready,
         onFulfill,

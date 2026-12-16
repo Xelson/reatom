@@ -1,4 +1,5 @@
-import { delay, http } from 'msw'
+import { http } from 'msw/http'
+import { delay } from 'msw/utils/delay'
 
 const repositoryApiUrl = 'https://api.github.com/repos/reatom/reatom'
 const repositoryStarCount = 12345
@@ -24,9 +25,8 @@ export const githubStars = {
     await delay()
     return createGithubStarsResponse()
   }),
-  error: http.get(
-    repositoryApiUrl,
-    (): Response => createServiceUnavailableResponse(),
+  error: http.get(repositoryApiUrl, (): Response =>
+    createServiceUnavailableResponse(),
   ),
   loading: http.get(repositoryApiUrl, (): Promise<Response> => neverResolve()),
 }

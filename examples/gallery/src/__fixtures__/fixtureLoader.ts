@@ -1,0 +1,268 @@
+import type { FolderNode, ImageFile } from '../types'
+import {
+  type FixtureManifestEntry,
+  fixturePathBasename,
+  fixturePathDirname,
+  type FixtureTier,
+  listFixtures,
+  mimeFromFilename,
+} from './fixtureManifest'
+
+export type { FixtureManifestEntry, FixtureTier } from './fixtureManifest'
+export { listFixtures, mimeFromFilename } from './fixtureManifest'
+
+const fixtureAssetUrls = import.meta.glob('./images/**/*', {
+  query: '?url',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>
+
+const largeFixtureAssetUrls = import.meta.glob('./large/*', {
+  query: '?url',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>
+
+export const largeFixtureEntries = [
+  {
+    name: 'large-01.jpg',
+    width: 9183,
+    height: 5859,
+    size: 329_545,
+  },
+  {
+    name: 'large-02.jpg',
+    width: 9183,
+    height: 5859,
+    size: 330_047,
+  },
+  {
+    name: 'large-03.jpg',
+    width: 9183,
+    height: 5859,
+    size: 326_512,
+  },
+  {
+    name: 'large-04.jpg',
+    width: 9183,
+    height: 5859,
+    size: 326_378,
+  },
+] as const
+
+export type LargeFixtureEntry = (typeof largeFixtureEntries)[number]
+
+function fixtureAssetUrl(tier: FixtureTier, relativePath: string): string {
+  const normalizedPath = relativePath.replace(/\\/g, '/')
+  const key = `./images/${tier}/${normalizedPath}`
+  const url = fixtureAssetUrls[key]
+  if (!url) {
+    throw new Error(`Missing fixture asset URL for ${tier}/${normalizedPath}`)
+  }
+  return url
+}
+
+export function createMockDirHandle(name: string): FileSystemDirectoryHandle {
+  return {
+    kind: 'directory',
+    name,
+    getDirectoryHandle: () => Promise.reject(new Error('Not implemented')),
+    getFileHandle: () => Promise.reject(new Error('Not implemented')),
+    removeEntry: () => Promise.reject(new Error('Not implemented')),
+    resolve: () => Promise.reject(new Error('Not implemented')),
+    keys: async function* () {},
+    values: async function* () {},
+    entries: async function* () {},
+    isSameEntry: () => Promise.resolve(false),
+  } as unknown as FileSystemDirectoryHandle
+}
+
+export function createFixtureFileHandle(
+  tier: FixtureTier,
+  relativePath: string,
+): FileSystemFileHandle {
+  const name = fixturePathBasename(relativePath)
+  const mime = mimeFromFilename(name)
+  const assetUrl = fixtureAssetUrl(tier, relativePath)
+
+  return {
+    kind: 'file',
+    name,
+    getFile: async () => {
+      const response = await fetch(assetUrl)
+      const blob = await response.blob()
+      return new File([await blob.arrayBuffer()], name, {
+        type: mime,
+        lastModified: 1700000000000,
+      })
+    },
+    isSameEntry: () => Promise.resolve(false),
+  } as unknown as FileSystemFileHandle
+}
+
+function createImageFromFixture(
+  entry: FixtureManifestEntry,
+  folderPath: string,
+): ImageFile {
+  const name = fixturePathBasename(entry.dest)
+  const id = `fixture-${entry.sha256.slice(0, 12)}`
+
+  return {
+    id,
+    name,
+    path: folderPath,
+    relativePath: folderPath ? `${folderPath}/${name}` : name,
+    fileInfo: {
+      name,
+      size: entry.size,
+      type: mimeFromFilename(name),
+      lastModified: 1700000000000,
+    },
+    fileHandle: createFixtureFileHandle(entry.tier, entry.dest),
+  }
+}
+
+function getOrCreateFolder(
+  root: FolderNode,
+  folderMap: Map<string, FolderNode>,
+  folderPath: string,
+): FolderNode {
+  if (!folderPath) return root
+
+  const existing = folderMap.get(folderPath)
+  if (existing) return existing
+
+  const segments = folderPath.split('/')
+  let currentPath = ''
+  let parent = root
+
+  for (const segment of segments) {
+    currentPath = currentPath ? `${currentPath}/${segment}` : segment
+    const cached = folderMap.get(currentPath)
+    if (cached) {
+      parent = cached
+      continue
+    }
+
+    const folder: FolderNode = {
+      name: segment,
+      path: currentPath,
+      handle: createMockDirHandle(segment),
+      images: [],
+      children: [],
+      imageCount: 0,
+    }
+    parent.children.push(folder)
+    folderMap.set(currentPath, folder)
+    parent = folder
+  }
+
+  return parent
+}
+
+function largeFixtureAssetUrl(name: string): string {
+  const url = largeFixtureAssetUrls[`./large/${name}`]
+  if (!url) {
+    throw new Error(`Missing large fixture asset URL for ${name}`)
+  }
+  return url
+}
+
+export function createLargeFixtureFileHandle(
+  entry: LargeFixtureEntry,
+): FileSystemFileHandle {
+  const assetUrl = largeFixtureAssetUrl(entry.name)
+  const mime = mimeFromFilename(entry.name)
+
+  return {
+    kind: 'file',
+    name: entry.name,
+    getFile: async () => {
+      const response = await fetch(assetUrl)
+      const blob = await response.blob()
+      return new File([await blob.arrayBuffer()], entry.name, {
+        type: mime,
+        lastModified: 1700000000000,
+      })
+    },
+    isSameEntry: () => Promise.resolve(false),
+  } as unknown as FileSystemFileHandle
+}
+
+function createImageFromLargeFixture(entry: LargeFixtureEntry): ImageFile {
+  return {
+    id: `large-${entry.name}`,
+    name: entry.name,
+    path: '',
+    relativePath: entry.name,
+    fileInfo: {
+      name: entry.name,
+      size: entry.size,
+      type: mimeFromFilename(entry.name),
+      lastModified: 1700000000000,
+    },
+    fileHandle: createLargeFixtureFileHandle(entry),
+  }
+}
+
+export function buildLargeFixtureFolderTree(): FolderNode {
+  const images = largeFixtureEntries.map(createImageFromLargeFixture)
+  return {
+    name: 'LargeFixtures',
+    path: '',
+    handle: createMockDirHandle('LargeFixtures'),
+    images,
+    children: [],
+    imageCount: images.length,
+  }
+}
+
+export function buildFixtureFolderTree(
+  tier: FixtureTier,
+  destPrefix = '',
+): FolderNode {
+  const normalizedPrefix = destPrefix.replace(/\\/g, '/').replace(/\/$/, '')
+  const rootName = normalizedPrefix
+    ? fixturePathBasename(normalizedPrefix)
+    : 'Fixtures'
+  const root: FolderNode = {
+    name: rootName,
+    path: '',
+    handle: createMockDirHandle(rootName),
+    images: [],
+    children: [],
+    imageCount: 0,
+  }
+  const folderMap = new Map<string, FolderNode>([['', root]])
+
+  for (const entry of listFixtures(tier)) {
+    const dest = entry.dest.replace(/\\/g, '/')
+    if (
+      normalizedPrefix &&
+      dest !== normalizedPrefix &&
+      !dest.startsWith(`${normalizedPrefix}/`)
+    ) {
+      continue
+    }
+
+    const relativeDest = normalizedPrefix
+      ? dest.slice(normalizedPrefix.length).replace(/^\//, '')
+      : dest
+    const folderPath = fixturePathDirname(relativeDest)
+    const normalizedFolderPath = folderPath === '.' ? '' : folderPath
+    const folder = getOrCreateFolder(root, folderMap, normalizedFolderPath)
+    folder.images.push(createImageFromFixture(entry, normalizedFolderPath))
+
+    let ancestorPath = normalizedFolderPath
+    while (true) {
+      const ancestor = folderMap.get(ancestorPath)
+      if (!ancestor) break
+      ancestor.imageCount += 1
+      const parentSeparator = ancestorPath.lastIndexOf('/')
+      if (parentSeparator === -1) break
+      ancestorPath = ancestorPath.slice(0, parentSeparator)
+    }
+  }
+
+  return root
+}

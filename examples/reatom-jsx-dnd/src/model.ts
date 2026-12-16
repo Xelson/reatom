@@ -1,5 +1,11 @@
 import type { Atom, LLNode } from '@reatom/core'
-import { action, atom, reatomLinkedList } from '@reatom/core'
+import {
+  action,
+  atom,
+  getListNext,
+  getListPrev,
+  reatomLinkedList,
+} from '@reatom/core'
 
 export type ListElement = LLNode<Atom<string>>
 
@@ -9,28 +15,22 @@ export const list = reatomLinkedList(
 )
 
 export const moveDown = action((input: ListElement) => {
-  const next = (input as unknown as Record<symbol, ListElement | null>)[
-    list.LL_NEXT
-  ]
+  const next = getListNext(list, input)
   list.move(input, next)
 }, 'moveDown')
 export const moveUp = action((input: ListElement) => {
-  const prev = (input as unknown as Record<symbol, ListElement | null>)[
-    list.LL_PREV
-  ]
+  const prev = getListPrev(list, input)
   if (prev) list.move(prev, input)
 }, 'moveUp')
 
 export const count = atom(10, 'count')
 
 export const add = action(() => {
-  list.batch(() => {
-    let target = count()
-    let i = 0
-    while (i++ < target) {
-      list.create(i.toString())
-    }
-  })
+  let target = count()
+  let i = 0
+  while (i++ < target) {
+    list.create(i.toString())
+  }
 
   count.set(10)
 }, 'add')

@@ -7,6 +7,7 @@
 - **🛠 No extra build step:** just TSX and TypeScript support
 - **🎯 Tiny footprint:** ~3KB runtime (plus a minimal core)
 - **🎨 Built-in styles:** efficient via CSS variables
+- **🛡 Error boundaries:** isolate UI failures with `<ErrorBoundary>` and track via `jsxError`
 
 [![Try it out in StackBlitz](https://developer.stackblitz.com/img/open_in_stackblitz.svg)](https://stackblitz.com/github/reatom/reatom/tree/v1001/examples/reatom-jsx)
 
@@ -36,8 +37,10 @@ For Vite users:
 
 ```js
 import { defineConfig } from 'vite'
+import { reatom } from '@reatom/vite'
 
 export default defineConfig({
+  plugins: [reatom()],
   esbuild: {
     jsxFactory: 'h',
     jsxFragment: 'hf',
@@ -45,6 +48,20 @@ export default defineConfig({
   },
 })
 ```
+
+`@reatom/vite` also wires routing and `mount()` hot updates — see [Hot module replacement](#hot-module-replacement-vite).
+
+### Automatic runtime
+
+Toolchains in automatic mode need no `h` injection: TypeScript with
+`"jsx": "react-jsx"`, esbuild with `jsx: 'automatic'`, or a per-file
+`/** @jsxImportSource @reatom/jsx */` pragma. They import `jsx`, `jsxs`,
+`jsxDEV` and `Fragment` from `@reatom/jsx/jsx-runtime`, and `createElement`
+from `@reatom/jsx` for a `key` placed after a spread.
+
+A component's `children` prop is `undefined` without children, the child
+itself for one child, and an array for several. An explicit `children` prop
+passes through unchanged. Classic `h` passes children as a rest array.
 
 ## Framework compatibility
 
@@ -83,15 +100,9 @@ const Input = () => <input value={value} on:input={onInput} />
 Mount your app:
 
 ```tsx
-import { connectLogger, context, clearStack } from '@reatom/core'
+import { connectLogger, context } from '@reatom/core'
 import { mount } from '@reatom/jsx'
 import { App } from './App'
-
-// Disable default global context to enforce explicit context usage (recommended)
-clearStack()
-
-// Create a root context for the application
-const rootContext = context.start()
 
 if (import.meta.env.MODE === 'development') {
   connectLogger()
@@ -113,16 +124,21 @@ The `mount` function returns an `unmount` property callback (similar to React's 
 
 ### Hot module replacement (Vite)
 
-During development, the bundler can replace a module without a full reload. The old DOM tree and Reatom subscriptions stay alive unless you tear them down. Call `unmount()` from the previous `mount` inside `import.meta.hot.accept` so the updated module can mount a fresh tree:
+During development, the bundler can replace a module without a full reload. The old DOM tree and Reatom subscriptions stay alive unless you tear them down.
+
+Prefer [`@reatom/vite`](https://www.reatom.dev/reference/vite) — add `reatom()` to your Vite plugins and `mount()` cleanup is injected automatically.
+
+Or handle it manually: call `unmount()` from the previous `mount` inside `import.meta.hot.dispose` so the updated module can mount a fresh tree:
 
 ```tsx
 const root = document.getElementById('app')!
 const { unmount } = mount(root, <App />)
 
 if (import.meta.hot) {
-  import.meta.hot.accept(() => {
+  import.meta.hot.dispose(() => {
     unmount()
   })
+  import.meta.hot.accept()
 }
 ```
 
@@ -345,6 +361,16 @@ The JSX runtime automatically applies the same logic internally using `reatomCla
 ]}></button>
 ```
 
+### `class:*` props
+
+Toggle a single class by the truthiness of a value. An atom is subscribed directly, without the computed that a reactive `class` creates, so this is the cheapest way to switch a class on many elements, such as list rows:
+
+```tsx
+<tr class:danger={row.selected} class:even={() => row.index() % 2 === 0}></tr>
+```
+
+`class:*` only adds and removes its own class. A reactive `class` prop rewrites the whole attribute when it updates, which removes classes set by `class:*`, so don't mix a reactive `class` with `class:*` on one element. A static `class` is fine.
+
 ### CSS-in-JS
 
 The `css` prop provides an ideal architectural balance for styling: it keeps styles colocated with the markup they affect while avoiding the coupling issues of other approaches.
@@ -525,6 +551,101 @@ Why this pattern works best:
 - **Inspectable** — attributes are visible in DevTools, debugging is trivial
 - **Testable** — query by semantic selectors (`[aria-current]`, `[disabled]`) instead of class names
 
+#### Custom state: `data-*`
+
+For state that has no native or ARIA attribute, use a `data-*` attribute on the **same** element. Data attributes do not inherit — the element with the rule carries the attribute.
+
+```css
+/* wrong: reaches up to an ancestor; this sheet now depends on DOM position */
+[data-theme-pack='polaroid'] & {
+  display: inline;
+}
+
+/* right: the state is on this element */
+&[data-theme-pack='polaroid'] {
+  display: inline;
+}
+```
+
+```tsx
+<article
+  data-layout={layout}
+  css={`
+    display: grid;
+    &[data-layout='list'] {
+      display: flex;
+      flex-direction: column;
+    }
+  `}
+/>
+```
+
+The runtime wraps the `css` string in `[data-reatom-style="_7"]{…}`. Native nesting resolves the inner rule to `[data-reatom-style="_7"][data-layout='list']` — specificity (0, 2, 0), so it wins over the base declaration. `data-*` values are stringified, including booleans: `false` gives `data-x="false"`, not a missing attribute.
+
+When the state lives on an ancestor (a theme root, a story wrapper), provide it with [`cssVar`](#inherited-state-cssvar-and-style-queries) instead of piercing with `[data-theme-pack] &`.
+
+Rule of thumb:
+
+- State changes a **value** (size, color, radius) → custom property; they inherit
+- State changes **what is rendered** → reactive child `{() => …}`
+- State changes **structure** (`::before`, `display`, decorations) → a `data-*` attribute when the state is on the same element, or [`cssVar`](#inherited-state-cssvar-and-style-queries) + `container()` when it comes from an ancestor
+
+#### Inherited state: `cssVar` and style queries
+
+When state lives on an ancestor (a theme root, a story wrapper) and changes descendant structure, provide it as an inherited custom property and query it with `@container style()`. The nearest provider wins. Descendants take no attributes or refs.
+
+```tsx
+import { css, cssVar } from '@reatom/jsx'
+
+export const pack = cssVar('theme-pack', [
+  'minimal',
+  'polaroid',
+  'retroOs',
+  'glass',
+])
+export const mode = cssVar('theme-mode', ['light', 'dark'])
+
+<div {...pack.provide(themePack)} {...mode.provide(() => resolveMode())}>
+  <span
+    css={css`
+      display: none;
+      ${pack.container('polaroid')} {
+        display: inline;
+      }
+    `}
+  />
+</div>
+```
+
+Compound conditions and negation stay plain CSS around `style()`:
+
+```tsx
+css`
+  @container ${pack.style('retroOs')} and ${mode.style('light')} {
+    background: navy;
+  }
+  @container not (${pack.style('polaroid')}) {
+    display: block;
+  }
+`
+```
+
+| Method                                | Emits                                                                                    |
+| ------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `pack.var()`                          | `var(--reatom-theme-pack)`                                                               |
+| `pack.style('glass')`                 | `style(--reatom-theme-pack: glass)`                                                      |
+| `pack.container('glass')`             | `@container style(--reatom-theme-pack: glass)`                                           |
+| `pack.container('polaroid', 'glass')` | `@container (style(--reatom-theme-pack: polaroid) or style(--reatom-theme-pack: glass))` |
+| `pack.provide(source)`                | `{ 'css:reatom-theme-pack': source }`                                                    |
+
+Gotchas:
+
+- A value outside the registered syntax computes to the initial value (the first value in the list). An element with no provider also gets that initial value, so a typo in a provider silently shows the default.
+- A `CSS.registerProperty` call for the same name elsewhere overrides the `@property` rule silently. The `--reatom-` prefix is what keeps names apart.
+- An element cannot query its own custom property with an unnamed `@container` style query. The query reads the nearest ancestor; its pseudo-elements do see the property. Style the provider element itself with its own attributes.
+- `--x: "polaroid"` (quoted) does not match `style(--x: polaroid)`.
+- Container style queries for custom properties: Chrome/Edge 111+, Safari 18+, Firefox 151+.
+
 ### Components
 
 Components are plain functions that return DOM elements. They are stateless, have no lifecycle, and are evaluated only once — at the moment of mounting.
@@ -618,16 +739,16 @@ Performance aside, the linked-list methods are simply nicer to live with. `creat
 
 #### Data + view list
 
-`.reatomMap()` keeps a parallel linked list of views, tied back to the source nodes through a `WeakMap`. Since that mapping is stable, `move`, `swap`, and `remove` on the source quietly reuse the matching view rows. The rule to remember: edit the _source_ list, never the mapped view. For example:
+`reatomListMap(source, render)` keeps a parallel linked list of views, tied back to the source nodes through a `WeakMap`. Since that mapping is stable, `move`, `swap`, and `remove` on the source quietly reuse the matching view rows. The rule to remember: edit the _source_ list, never the mapped view. For example:
 
 ```tsx
-import { atom, reatomLinkedList } from '@reatom/core'
+import { atom, reatomLinkedList, reatomListMap } from '@reatom/core'
 
 const todos = reatomLinkedList((title: string) => atom(title), 'todos')
 
 const TodoList = () => (
   <ul>
-    {todos.reatomMap((titleAtom) => (
+    {reatomListMap(todos, (titleAtom) => (
       <li>
         <input model:value={titleAtom} />
         <button on:click={() => todos.remove(titleAtom)}>Remove</button>
@@ -637,24 +758,45 @@ const TodoList = () => (
 )
 ```
 
-Examples: [drag-and-drop](https://github.com/reatom/reatom/tree/v1001/examples/reatom-jsx-dnd), [gallery](https://github.com/reatom/reatom/tree/v1001/examples/reatom-jsx-gallery), [`reatomFieldArray`](https://v1001.reatom.dev/handbook/forms/concepts/field-array/) for dynamic form rows.
+Examples: [drag-and-drop](https://github.com/reatom/reatom/tree/v1001/examples/reatom-jsx-dnd), [gallery](https://github.com/reatom/reatom/tree/v1001/examples/gallery), [`reatomFieldArray`](https://v1001.reatom.dev/handbook/forms/concepts/field-array/) for dynamic form rows.
 
 #### API and when to use
 
-Every structural method records a change: `create`, `createMany`, `remove`, `removeMany`, `move(node, after)` (pass `after === null` to insert at the head), `swap`, `clear`, and `batch` for folding many edits into a single DOM pass. You can also walk the list by hand through `list.LL_PREV` / `list.LL_NEXT`. When you just need a plain snapshot, reach for `list.array()` or `deatomize(list.array)` — great for reading, but not for mounting large dynamic lists. And when lookup by id matters, `reatomLinkedList({ create, key: 'id' })` together with `list.map()` is comfortable for hundreds of items, though you'll want another approach once you reach the thousands.
+Edit the source with `create`, `createMany`, `insertMany`, `remove`, `removeMany`, `move`, `moveMany`, `swap`, or `clear`. Sequential edits within one tick share an incremental DOM pass. Pass `null` as the anchor to insert or move to the head. `insertMany` accepts absent node objects, `createMany` accepts factory argument tuples, and `moveMany` takes a contiguous run in source order.
 
-| Scenario                                   | Use                                                      |
-| ------------------------------------------ | -------------------------------------------------------- |
-| Tiny list, rare edits                      | Atom + `{() => items().map(...)}`                        |
-| Feeds, drag-and-drop, tables, field arrays | `reatomLinkedList` + optional `.reatomMap()`             |
-| Lookup by id                               | `reatomLinkedList({ create, key: 'id' })` + `list.map()` |
+Walk the list with `getListPrev(list, node)` and `getListNext(list, node)`. Use `list.array()` for consumers that require arrays of live nodes and `deatomize(list)` for a plain snapshot.
+
+| Scenario                                   | Use                                                           |
+| ------------------------------------------ | ------------------------------------------------------------- |
+| Tiny list, rare edits                      | Atom + `{() => items().map(...)}`                             |
+| Feeds, drag-and-drop, tables, field arrays | `reatomLinkedList` + optional `reatomListMap(source, render)` |
+| Lookup by id                               | `reatomLinkedList({ create, key: 'id' })` + `list.map()`      |
+| Thousands of rows in a scroll container    | `reatomListMap(reatomListVirtual(rows, options), render)`     |
+
+`reatomListMap(virtual, render)` renders only the rows near the viewport and keeps each row's element while it stays there. Put `ref={virtual.bindScroller}` on the scroll container, size two spacer `div`s with `virtual.padding()`, and wrap the rows in a `position: sticky` element whose `top` and `bottom` are `virtual.stickyInset()`, so a fast scroll sticks the rows to the viewport edge instead of showing a blank area.
+
+Root, mapped, and filtered lists work with the same helpers. A `reatomListMap`
+keeps one model per origin while the map lives, so a row hidden by a filter and shown again is
+the same live element, with its DOM state and handlers:
+`reatomListMap(reatomListFilter(reatomListMap(list, toState), test), toView)`. A virtual window,
+`reatomListMap(reatomListVirtual(models, options), render)`, does not cache: it renders
+fresh DOM for rows that come back into the window.
+
+Moves, run moves, swaps, and missed-version reconciliation move complete live
+`<>...</>` ranges, retaining their reactive children, event handlers, focused
+inputs, and input selection. Only absent rows are removed during reconciliation.
+Synchronous DOM moves keep subscriptions connected. A real removal suspends the
+element: it unsubscribes, runs `ref` cleanups, and its `on:*` handlers ignore
+events. Appending it again inside a mounted tree resubscribes it, so it shows the
+current atom values, runs its `ref` again, and handles events again. A suspended
+element keeps its bindings until it is collected.
 
 #### Caveats
 
 - List nodes have to be objects or functions, so wrap primitives in objects, atoms, or DOM elements first.
 - The same node cannot appear twice in one list.
 - Native `DocumentFragment` rows are not supported.
-- `move` and `swap` are still rough on fragment rows, so prefer a single root element per row — or render element rows through `.reatomMap()` and reorder the source nodes instead.
+- Model identity and mounted DOM lifetime are separate. Cache row state, and let the virtual window create DOM again after full removal.
 
 [`reatomLinkedList` core docs](https://v1001.reatom.dev/reference/primitives/#reatomlinkedlist)
 
@@ -716,7 +858,7 @@ Use the `ref` prop to get access to the DOM element and register mount/unmount s
 />
 ```
 
-Unmount callbacks are called automatically in reverse order — from child to parent:
+Mount refs run child-first (post-order: children before their parent, siblings in document order, so `<A><B><C/></B><D/></A>` mounts C, B, D, A); unmount refs run parent-first (pre-order: A, B, C, D):
 
 ```tsx
 <div
@@ -739,9 +881,49 @@ Console output:
 ```txt
 mount child
 mount parent
-unmount child
 unmount parent
+unmount child
 ```
+
+## Error handling
+
+By default, a reactive render or prop failure keeps the last good DOM, reports through `jsxError`, and marks the host with `data-reatom-error` until the next successful update. Abort errors are ignored.
+
+Use `<ErrorBoundary>` to swap a subtree for a fallback:
+
+```tsx
+import { addCallHook } from '@reatom/core'
+import { ErrorBoundary, jsxError } from '@reatom/jsx'
+
+addCallHook(jsxError, ({ error, phase, name }) => {
+  // Sentry / analytics
+})
+
+const App = () => (
+  <ErrorBoundary
+    fallback={(error, retry) => (
+      <div>
+        {(error as Error).message}
+        <button on:click={retry}>Retry</button>
+      </div>
+    )}
+    pending={<div>Loading…</div>}
+    onError={(error) => console.error(error)}
+  >
+    {() => <RiskyView />}
+  </ErrorBoundary>
+)
+```
+
+- Prefer lazy children `{() => <Child />}` (or an atom) so construction-time throws are caught. Eager element children are created before the boundary runs; in `DEBUG` the boundary warns about them.
+- A fragment child `<>…</>` runs its function and atom children again on each attempt (after `retry` or a resolved `pending`) but re-attaches its element children as they are. Mounted elements that `fallback` or `pending` replaced come back without their reactive bindings and `on:*` handlers, so prefer `{() => <>…</>}` to build fresh elements on every attempt.
+- `fallback(error, retry)` renders after a failure; call `retry()` to clear and re-render children.
+- Thrown promises use `pending` while unsettled; rejection goes to `fallback`.
+- Ownership follows the node's current DOM ancestors — moving a node under another boundary adopts it. The wrapper is a `display: contents` `<span>`.
+- `jsxError` phases: `children` | `prop` | `event` | `ref` | `mount`.
+- `on:*` handlers report then rethrow; other phases leave sibling subscriptions intact.
+
+Style failed nodes with `[data-reatom-error]` when you rely on the hybrid default path without a boundary.
 
 ## Utilities
 
@@ -801,6 +983,36 @@ const styles = css`
 ```
 
 > You can use this with the `css` or `style` props.
+
+### `cssVar`
+
+`cssVar(name, values)` returns a token for the inherited custom property `--reatom-${name}`. It builds names, query fragments, and a props object. Inheritance and `@container style()` stay native CSS. See [Inherited state: `cssVar` and style queries](#inherited-state-cssvar-and-style-queries).
+
+```tsx
+import { cssVar } from '@reatom/jsx'
+
+const pack = cssVar('theme-pack', ['minimal', 'polaroid'])
+
+pack.property // '--reatom-theme-pack'
+pack.var() // 'var(--reatom-theme-pack)'
+pack.style('polaroid') // 'style(--reatom-theme-pack: polaroid)'
+pack.container('polaroid') // '@container style(--reatom-theme-pack: polaroid)'
+pack.container('minimal', 'polaroid')
+// '@container (style(--reatom-theme-pack: minimal) or style(--reatom-theme-pack: polaroid))'
+pack.provide(themePack) // { 'css:reatom-theme-pack': themePack }
+```
+
+- `var()` — `var(--reatom-${name})`
+- `style(value)` — `style(--reatom-${name}: value)`, for `and` / `or` / `not` composition
+- `container(...values)` — one value emits `@container style(...)`; several emit `@container (style(...) or style(...))`
+- `provide(source)` — `{ ['css:reatom-' + name]: source }`. `source` is a static `Value | null | undefined`, an atom of that, or a getter `() => Value | null | undefined`
+
+Collision guards:
+
+- The custom property is always prefixed `--reatom-`.
+- Defining the same name again with the same values, in the same order, is allowed (HMR, duplicated modules). A different value list throws `ReatomError`: rename the token, or reload the page after changing its values.
+- `name` and every value must match `/^[a-zA-Z_][\w-]*$/` and must not be `initial`, `inherit`, `unset`, `revert`, `revert-layer`, or `default` (any case).
+- The first `provide()` of a token inserts `@property --reatom-${name} { syntax: 'a | b'; inherits: true; initial-value: a; }` into the same stylesheet the `css` prop uses.
 
 ### `<Bind>` component
 
@@ -944,3 +1156,5 @@ These features are not yet supported:
 
 - ❌ DOM-less SSR (you need a DOM-like environment such as [linkedom](https://github.com/WebReflection/linkedom))
 - ❌ React-style keyed reconciliation (use [`reatomLinkedList`](#linked-lists) — node identity is the key; structural updates are incremental)
+
+Lifecycle tracking is scoped to the `mount` target: subscriptions are cleaned up when nodes are removed _inside_ the mounted tree or when you call the returned `unmount()`. Removing the mount target's ancestors directly (outside of the mounted tree) is not observed and leaks active subscriptions — you own the mount node and must call `unmount()` before detaching it.

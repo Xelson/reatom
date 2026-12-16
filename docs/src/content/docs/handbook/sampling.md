@@ -354,7 +354,7 @@ const formIsValid = atom(false, 'formIsValid')
 const submitForm = action(async () => {
   if (!formIsValid()) {
     // Wait until formIsValid becomes true.
-    // throwAbort() rejects the take if the action is aborted while waiting
+    // throwAbort() skips a value that is not ready yet, so take keeps waiting
     await wrap(take(formIsValid, (isValid) => isValid || throwAbort()))
   }
 
@@ -362,7 +362,9 @@ const submitForm = action(async () => {
 }, 'submitForm')
 ```
 
-The second argument to `take` is a filter function: the promise resolves only when the filter returns a truthy value. Here, `throwAbort()` ensures the wait is properly cancelled if the action is aborted — for example, if the user navigates away before the form becomes valid.
+The second argument to `take` is a selector, not a filter: whatever it returns is what `take` resolves with — `false` included. It is also called with the current value right away, and when that call returns without throwing, `take` returns the result synchronously instead of a promise. To keep waiting, the selector throws: here `throwAbort()` skips every `false`, so the wait ends on the first `true`. A predicate such as `(isValid) => isValid === true` would not wait at all — it would resolve with `false` on the spot.
+
+Cancelling the wait when the action itself is aborted — for example, if the user navigates away before the form becomes valid — is `wrap`'s job: the wrapped promise rejects with the action's abort error, whatever the selector does.
 
 <!-- TODO: document combining multiple `take` operations:
 - `race({ key: take(target1), ... })`: Waits for the first of several events to occur.
@@ -475,7 +477,7 @@ When you need to wait for the first of several concurrent operations to complete
 Consider a translation tool that queries multiple providers to show the fastest result. Each provider does real work after the network call — saving to translation memory, updating stats — and abort prevents that unnecessary work when another provider already won.
 
 ```javascript
-import { action, wrap, race, abortVar, withAbort } from '@reatom/core'
+import { action, wrap, race, abortVar, withAbort, noop } from '@reatom/core'
 
 const translateWithGoogle = async (text, targetLang) => {
   const response = await wrap(
@@ -514,6 +516,9 @@ const detectLanguage = async (text) => {
 }
 
 const translate = action(async (text, targetLang) => {
+  // fire-and-forget: nobody awaits it, the "finally" strategy stops it
+  prefetchGlossary(targetLang).catch(noop)
+
   const googlePromise = abortVar.createAndRun(
     translateWithGoogle,
     text,
@@ -528,12 +533,13 @@ const translate = action(async (text, targetLang) => {
 
   // first translation wins; the slower service is aborted
   // before it writes a duplicate to translation memory
-  const result = await wrap(race(googlePromise, deeplPromise))
+  const translation = await wrap(race(googlePromise, deeplPromise))
 
-  // language detection is redundant — the winning translator already identified it
+  // language detection is redundant — the winning translator already identified it.
+  // Abort it now instead of waiting for the action end: post-processing may take a while
   detectPromise.controller.abort('language known')
 
-  return result
+  return await wrap(postProcess(translation))
 }, 'translate').extend(withAbort('finally'))
 ```
 
@@ -541,8 +547,10 @@ This pattern demonstrates several powerful features:
 
 1. **`abortVar.createAndRun`** — wraps a function call into a `ControlledPromise` with an attached `AbortController`, so it can be cancelled later
 2. **`race`** — resolves with the first promise to settle and automatically aborts every other participant with reason `"race"`. The key point: all code after `wrap` in the losing function (like `saveToTranslationMemory`) never executes
-3. **Manual abort** — you can abort any `ControlledPromise` at any time with a custom reason (here, `'language known'` for the redundant detection)
-4. **`"finally"` strategy** — when the action completes, all async operations started inside it (even fire-and-forget ones) are automatically aborted, preventing resource leaks
+3. **Manual abort** — you can abort any `ControlledPromise` at any time with a custom reason (here, `'language known'` stops the redundant detection before the post-processing starts)
+4. **`"finally"` strategy** — when the action completes, all async operations started inside it (even fire-and-forget ones like `prefetchGlossary`) are automatically aborted, preventing resource leaks
+
+Each `translate()` call gets its own controllers, so a second call starts fresh and cleans up only its own work.
 
 ## Clean Error Handling with `framePromise`
 

@@ -1,3 +1,4 @@
+import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { beforeEach, expect, expectTypeOf, test, vi } from 'test'
 import { z } from 'zod'
 
@@ -5,8 +6,9 @@ import { computed } from '../core'
 import { withChangeHook } from '../extensions'
 import { effect, wrap } from '../methods'
 import { sleep } from '../utils'
-import { urlAtom } from '../web/url'
+import { type UrlAtom, urlAtom } from '../web/url'
 import { reatomRoute } from './route'
+import type { RouteAtom } from './route.types'
 
 beforeEach(() => {
   urlAtom.routes = {}
@@ -205,6 +207,46 @@ test('route typed params', () => {
   expect(() => catalogRoute.go({ id: '42' })).toThrow()
 
   expect(catalogRoute.go({ id: 42 }).pathname).toBe('/catalog/42')
+})
+
+test('Standard Schema params: go validates the schema input', () => {
+  const params: StandardSchemaV1<{ id: string }, { id: number }> = {
+    '~standard': {
+      version: 1,
+      vendor: 'test',
+      validate: (value: any) =>
+        typeof value?.id === 'string' && /^\d+$/.test(value.id)
+          ? { value: { id: Number(value.id) } }
+          : { issues: [{ message: 'expected digits' }] },
+    },
+  }
+  const route = reatomRoute({ path: 'ss-items/:id', params })
+
+  route.go({ id: '42' })
+  expect(urlAtom().pathname).toBe('/ss-items/42')
+  expect(route()).toEqual({ id: 42 })
+
+  // @ts-expect-error the schema output is not a valid go() argument
+  expect(() => route.go({ id: 42 })).toThrow('Invalid params')
+})
+
+test('nested options route without params keeps parent params', () => {
+  const docRoute = reatomRoute('opt-docs/:docId')
+  const plainRoute = docRoute.reatomRoute({ path: 'x/:id' })
+  const searchRoute = docRoute.reatomRoute({
+    path: 'y/:id',
+    search: z.object({ tab: z.string().optional() }),
+  })
+
+  urlAtom.go('/opt-docs/d1/x/1')
+  expect(plainRoute()).toEqual({ docId: 'd1', id: '1' })
+  expectTypeOf(plainRoute()).toEqualTypeOf<{
+    docId: string
+    id: string
+  } | null>()
+
+  urlAtom.go('/opt-docs/d1/y/2?tab=a')
+  expect(searchRoute()).toEqual({ docId: 'd1', id: '2', tab: 'a' })
 })
 
 test('route default loader', async () => {
@@ -893,6 +935,15 @@ test('pathless nested route does not treat prefix path as parent subpath', () =>
   expect(urlAtom().search).toBe('?dialog=a')
 })
 
+test('parent of a top-level route is urlAtom', () => {
+  const rootRoute = reatomRoute('a')
+  const childRoute = rootRoute.reatomRoute('b')
+
+  expect(rootRoute.parent).toBe(urlAtom)
+  expect(childRoute.parent).toBe(rootRoute)
+  expectTypeOf(rootRoute.parent).toEqualTypeOf<RouteAtom | UrlAtom>()
+})
+
 test('go.relative navigates from sibling using parent params', async () => {
   const projectsRoute = reatomRoute('projects/:projectId', 'rel.projects')
   const settingsRoute = projectsRoute.reatomRoute('settings', 'rel.settings')
@@ -974,4 +1025,86 @@ test('nested route schema preserves parent params after validation', async () =>
 
   expect(integrationsDetailsRoute()).toBe(null)
   expect(integrationsDetailsTypeRoute()).toBe(null)
+})
+
+test('loader should not cached without params', async () => {
+  const rootRoute = reatomRoute({ layout: true })
+
+  const childRouteLoader = vi.fn(async () => {})
+  const childRoute = rootRoute.reatomRoute({
+    path: 'child',
+    loader: childRouteLoader,
+  })
+
+  childRoute.loader.subscribe()
+  expect(childRouteLoader).not.toHaveBeenCalled()
+
+  childRoute.go()
+  await wrap(Promise.resolve())
+  expect(childRouteLoader).toHaveBeenCalled()
+  expect(childRouteLoader).toHaveBeenCalledTimes(1)
+
+  urlAtom.go('/some')
+  await wrap(Promise.resolve())
+  childRoute.go()
+  await wrap(Promise.resolve())
+  expect(childRouteLoader).toHaveBeenCalledTimes(2)
+})
+
+test('failed go keeps urlAtom and route state', async () => {
+  const itemRoute = reatomRoute({
+    path: 'zitems/:id',
+    params: z.object({ id: z.string().refine((id) => id !== 'new') }),
+  })
+  const tabRoute = itemRoute.reatomRoute({
+    path: ':tab',
+    params: z.object({ tab: z.enum(['info', 'edit']) }),
+  })
+
+  tabRoute.go({ id: '7', tab: 'info' })
+  await wrap(sleep())
+  const url = urlAtom()
+  const item = itemRoute()
+  const tab = tabRoute()
+  expect(tab).toEqual({ id: '7', tab: 'info' })
+
+  expect(() => tabRoute.go.relative({ tab: 'nope' as 'info' })).toThrow(
+    'Invalid params',
+  )
+  expect(urlAtom).not.toThrow()
+
+  expect(() => itemRoute.go({ id: 'new' })).toThrow('Invalid params')
+  expect(urlAtom).not.toThrow()
+
+  expect(urlAtom()).toBe(url)
+  expect(itemRoute()).toBe(item)
+  expect(tabRoute()).toBe(tab)
+})
+
+test('failed go keeps cached params', async () => {
+  const dialogRoute = reatomRoute({
+    params: ({ open }: { open: boolean }) => ({ open }),
+  })
+  const itemRoute = dialogRoute.reatomRoute({
+    path: 'zitems/:id',
+    params: z.object({ id: z.string().refine((id) => id !== 'new') }),
+  })
+  const tabRoute = itemRoute.reatomRoute({
+    params: ({ tab }: { tab: string }) => (tab ? { tab } : null),
+  })
+
+  tabRoute.go({ open: true, id: '7', tab: 'info' })
+  await wrap(sleep())
+  const dialogCached = dialogRoute.cachedParams()
+  const tabCached = tabRoute.cachedParams()
+  expect(dialogCached).toEqual({ open: true, id: '7', tab: 'info' })
+  expect(tabCached).toEqual({ open: true, id: '7', tab: 'info' })
+
+  expect(() => tabRoute.go({ open: false, id: 'new', tab: 'edit' })).toThrow(
+    'Invalid params',
+  )
+
+  expect(dialogRoute.cachedParams()).toBe(dialogCached)
+  expect(tabRoute.cachedParams()).toBe(tabCached)
+  expect(tabRoute()).toEqual({ tab: 'info' })
 })

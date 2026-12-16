@@ -1,0 +1,19 @@
+{
+  "extends": "../tsconfig.json",
+  "include": [
+    "./compatibility.ts",
+    "./v2-api.ts",
+    "./web-analytics.ts",
+    "./gdpr.ts",
+    "./faro.ts",
+    "./browser-metrics.ts",
+    "./native-extensions.ts",
+    "./otlp.ts",
+    "./browser.ts",
+    "./kernel.ts",
+    "../examples/browser.ts"
+  ],
+  "compilerOptions": {
+    "noEmit": true
+  }
+}

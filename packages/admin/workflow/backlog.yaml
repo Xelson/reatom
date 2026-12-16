@@ -1,6 +1,6 @@
 version: 1
 product: '@reatom/admin'
-updated_at: '2026-07-06'
+updated_at: '2026-10-23'
 
 # Status values: open | in_progress | blocked | done | cancelled
 # Priority: P0 (infra) | P1 (core journeys) | P2 (secondary) | P3 (polish)
@@ -137,12 +137,12 @@ tasks:
       - Visual baseline gallery-lightbox-graph-reference committed
       - Journeys mix app interaction with Activity/Timeline/Graph/Filters inspection
     files:
-      - packages/admin/src/stories/reatom-jsx-gallery/boot.tsx
-      - packages/admin/src/stories/reatom-jsx-gallery/testing.ts
-      - packages/admin/src/stories/reatom-jsx-gallery/journeys-shared.ts
-      - packages/admin/src/stories/reatom-jsx-gallery/gallery-curation.stories.ts
-      - packages/admin/src/stories/reatom-jsx-gallery/gallery-journeys.stories.ts
-      - packages/admin/src/stories/reatom-jsx-gallery/gallery-filter-studio.stories.ts
+      - packages/admin/src/stories/gallery/boot.tsx
+      - packages/admin/src/stories/gallery/testing.ts
+      - packages/admin/src/stories/gallery/journeys-shared.ts
+      - packages/admin/src/stories/gallery/gallery-curation.stories.ts
+      - packages/admin/src/stories/gallery/gallery-journeys.stories.ts
+      - packages/admin/src/stories/gallery/gallery-filter-studio.stories.ts
 
   - id: story-replay-journey
     title: Export session and re-import as replay
@@ -189,3 +189,72 @@ tasks:
       - navigateAdminRoute helper exported
     files:
       - packages/admin/src/testing/admin-navigation.ts
+
+  - id: AD-14
+    title: R26 phase 1 analyst views
+    priority: P2
+    role: implementer
+    status: done
+    blocked_by: []
+    acceptance:
+      - analytics totals, segment, paths, G4, and G5 unit tests pass
+      - MCP analytics summary and paths stay within 20 KB
+      - Storybook smoke journeys cover the Analytics tab and the Paths unit
+    files:
+      - packages/admin/src/otlp/analytics.ts
+      - packages/admin/src/otlp/analyticsModel.ts
+      - packages/admin/src/view/otlp/AnalyticsScreen.tsx
+      - packages/admin/src/view/otlp/GanttChart.tsx
+
+  - id: AD-15
+    title: 'R26 phase 2: ClickHouse range, SQL totals, sampled paths, badges, grouped by session (G6, Д15)'
+    priority: P2
+    role: implementer
+    status: open
+    blocked_by: [AD-14]
+    acceptance:
+      - ClickHouse range query and SQL totals
+      - sampled paths with sample-size badges
+      - grouped-by-session waterfall
+    files:
+      - packages/admin/src/otlp/clickhouse.ts
+
+  - id: AD-16
+    title: 'R26 phase 3: funnels, whiskers, step drivers'
+    priority: P3
+    role: implementer
+    status: open
+    blocked_by: [AD-14]
+    acceptance:
+      - funnel over the analyst segment
+      - p25–p75 whiskers on path steps
+      - step driver comparison against all sessions
+    files:
+      - packages/admin/src/otlp/analytics.ts
+
+  - id: AD-17
+    title: Session investigation for local diagnostics and recorded user sessions
+    priority: P1
+    role: implementer
+    status: done
+    owner: codex/team
+    blocked_by: [AD-14]
+    tags: ['@smoke', '@visual']
+    notes: >-
+      Accepted after independent review. Admin unit tests (404), Analytics browser
+      journeys (9), and package build pass. Full typecheck matches the existing
+      baseline diagnostics; broader browser failures include reproduced baseline
+      cases and intermittent legacy stories. Wide and narrow baselines inspected.
+    acceptance:
+      - Sessions supports diagnostics without analytics identity and preserves Overview totals
+      - Source and resource boundaries prevent ambiguous session correlation
+      - Search and pagination inspect every captured record with at most 100 mounted rows
+      - Inspector and Timeline navigation preserve session scope, focus and scroll
+      - Late errors update filtered live journeys and replay error counts stay consistent
+      - Wide and narrow session journey screenshots accompany browser assertions
+    files:
+      - packages/admin/src/otlp/sessions.ts
+      - packages/admin/src/otlp/sessionsModel.ts
+      - packages/admin/src/otlp/sessions.test.ts
+      - packages/admin/src/view/otlp/SessionsScreen.tsx
+      - packages/admin/src/stories/otlp/analytics.stories.ts

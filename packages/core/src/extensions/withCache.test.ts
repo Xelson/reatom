@@ -2,10 +2,14 @@ import { expect, expectTypeOf, subscribe, test, vi } from 'test'
 
 import { withAsyncData } from '../async/withAsyncData'
 import { action, atom, computed, context, top } from '../core'
-import { schedule, wrap } from '../methods'
+import { abortVar, schedule, wrap } from '../methods'
 import { createMemStorage, type PersistRecord, reatomPersist } from '../persist'
+import {
+  type AbstractRender,
+  reatomAbstractRender,
+} from '../reatomAbstractRender'
 import { withSearchParams } from '../routing'
-import { type Fn, noop, type Rec, sleep } from '../utils'
+import { type Fn, noop, type Rec, sleep, toAbortError } from '../utils'
 import { urlAtom } from '../web'
 import { withCache, type WithCacheOptions } from './withCache'
 
@@ -314,6 +318,21 @@ test('Infinity cache invalidation', async () => {
   expect(effect.mock.calls.length).toBe(3)
 })
 
+test('public abort reaches the running cache body with the same reason', async () => {
+  let signal!: AbortSignal
+  const query = computed(async () => {
+    signal = abortVar.require().signal
+    await wrap(sleep())
+    return 1
+  }).extend(withAsyncData({ initState: 0 }), withCache())
+
+  const result = query().catch((error) => error)
+  const reason = toAbortError('cancel query')
+  query.abort(reason)
+  expect(signal.reason).toBe(reason)
+  expect(await wrap(result)).toBe(reason)
+})
+
 test('reactive cache', async () => {
   const name = 'withCache.reactive'
   const myStorage = createMemStorage({ name: 'myModel', subscribe: true })
@@ -491,6 +510,88 @@ test('pending stays correct after a persist-hydrated cache hit under a computed 
       expect(query.pending()).toBe(0) // ← currently -1: the negative-pending symptom
 
       un()
+    }),
+  )
+})
+
+test('remount after an SSR-hydrated cache hit must render, not throw the cache AbortError', async () => {
+  // A persist-hydrated cache hit aborts the call's own withAbort controller and
+  // poisons the query state with a promise rejected by 'cache'. Render-style
+  // reads survive, but a direct `await query()` (a route loader on navigating
+  // back) throws it. A live-fetched cache record never reproduces this.
+  const name = 'withCache.remount'
+  const storage = createMemStorage({ name, subscribe: false })
+  const withSSR = reatomPersist(storage)
+
+  const make = () => {
+    const cursor = atom<string | null>(null, `${name}.cursor`)
+    const pageSize = computed(
+      () => (cursor() === null ? 7 : 20),
+      `${name}.pageSize`,
+    )
+    const query = computed(async () => {
+      const cur = cursor()
+      const limit = pageSize()
+      return await wrap(
+        schedule(async () => {
+          await sleep(10)
+          return `${cur}:${limit}`
+        }),
+      )
+    }, `${name}.query`).extend(
+      withAsyncData({ initState: 'INIT' }),
+      withCache({ withPersist: withSSR }),
+    )
+    return { cursor, query }
+  }
+
+  // server: fill the cache, snapshot
+  const snapshot = await wrap(
+    context.start(async () => {
+      const { query } = make()
+      await wrap(query())
+      await wrap(sleep(20))
+      return storage.snapshotAtom()
+    }),
+  )
+
+  await wrap(
+    context.start(async () => {
+      const { query } = make()
+      storage.snapshotAtom.set(snapshot)
+
+      // what reatom-react's `reatomComponent` does for a list view
+      const mountView = () => {
+        const view: AbstractRender<Rec, { data: string; pending: number }> =
+          reatomAbstractRender({
+            frame: top().root.frame,
+            render: () => ({ data: query.data(), pending: query.pending() }),
+            rerender: () => view.render({}),
+            name: `${name}.view`,
+            abortOnUnmount: false,
+          })
+        // React order: render phase, then the mount effect
+        const first = view.render({}).result
+        const unmount = view.mount()
+        return { first, unmount, render: () => view.render({}).result }
+      }
+
+      // visit 1: SSR landing — hydration cache hit, no loader on hydration
+      const view1 = mountView()
+      await wrap(sleep(20))
+      expect(view1.render().data).toBe('null:7')
+      view1.unmount() // navigate away
+
+      await wrap(sleep(20))
+
+      // visit 2: navigate back — the route loader awaits the query before render
+      await wrap(query()) // ← bug: rejects '<name>.query.withAbort cache [#N]'
+
+      const view2 = mountView()
+      await wrap(sleep(20))
+      expect(view2.render().data).toBe('null:7')
+      expect(view2.render().pending).toBe(0)
+      view2.unmount()
     }),
   )
 })

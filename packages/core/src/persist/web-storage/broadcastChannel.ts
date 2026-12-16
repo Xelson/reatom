@@ -6,7 +6,11 @@ import {
   reatomPersist,
   type WithPersist,
 } from '../index'
-import { isBroadcastChannelAvailable } from './isBroadcastChannelAvailable'
+import {
+  isBroadcastChannelAvailable,
+  resolveBroadcastChannel,
+  type BroadcastChannelSource,
+} from './isBroadcastChannelAvailable'
 /**
  * Web storage persist interface that extends the base persist functionality
  * with a storage atom for managing the underlying storage mechanism.
@@ -82,15 +86,17 @@ export type BroadcastMessage =
  *   - Real-time notifications
  *   - Shared application state
  *
- * @param channel - BroadcastChannel instance for cross-tab communication
+ * @param channel - BroadcastChannel instance, or a getter called on first
+ *   persist read, write, or subscribe
  * @returns Persist adapter with cross-tab synchronization capabilities
  * @see {@link withBroadcastChannel} for default channel with automatic fallback
  * @see {@link BroadcastMessage} for message format details
  */
 export const reatomPersistBroadcastChannel = (
-  channel: BroadcastChannel,
+  channel: BroadcastChannelSource,
 ): WithPersistWebStorage => {
-  const postMessage = (msg: BroadcastMessage) => channel.postMessage(msg)
+  const getChannel = resolveBroadcastChannel(channel)
+  const postMessage = (msg: BroadcastMessage) => getChannel().postMessage(msg)
 
   // @ts-ignore TODO
   return reatomPersist({
@@ -122,48 +128,18 @@ export const reatomPersistBroadcastChannel = (
         console.warn('Failed to broadcast clear message:', error)
       }
     },
-    subscribe({ key }, cb) {
+    subscribe({ key, cache }, cb) {
       const handler = (event: MessageEvent<BroadcastMessage>) => {
         if (event.data?.key !== key) return
 
         try {
           if (event.data._type === 'pull') {
-            // Cannot answer pull without access to cache.
-            // Reatom persist wrapper handles cache, but we don't have access to it here.
-            // This means `withBroadcastChannel` might lose ability to answer 'pull' requests from other tabs?
-            // If so, that's a regression.
-            // However, other tabs might have their own cache.
-            // If tab A has data, tab B joins. Tab B sends pull.
-            // Tab A receives pull. Tab A needs to check if it has data for 'key'.
-            // Since we removed memCacheAtom, we don't know if we have data.
-            // BUT! The wrapper in reatomPersist has the cache!
-            // But we can't access it from here.
-            // The only way to fix this is if `subscribe` callback gave us access to current value, OR if we could ask the storage (which is null).
-            // This seems to be a fundamental issue with removing memCacheAtom from here for BroadcastChannel which relies on memory.
-            // Wait, `withBroadcastChannel` is PURELY memory based (synchronized via channel).
-            // If we remove memCacheAtom, where is the data stored?
-            // In `reatomPersist` wrapper's `cache`.
-            // How do we access it to answer 'pull'?
-            // We can't.
-            // So `pull` functionality is broken unless we restore a way to access the data.
-            // UNLESS... we don't implement 'pull' here.
-            // If 'pull' is intended to get data from *other* tabs that might have it.
-            // If we can't answer, then new tabs start empty.
-            // But `withBroadcastChannel` was designed to share state.
-            // Maybe we can use `cb` to get the current value? No, `cb` is for updates.
-            // Maybe `subscribe` options? No.
-            // This implies `withBroadcastChannel` is tricky with this refactor.
-            // However, the user asked to remove `memCacheAtom`.
-            // Maybe `withBroadcastChannel` should just rely on `push`?
-            // If so, late joiners get nothing until next update.
-            // That might be acceptable or unavoidable with this refactor unless `reatomPersist` exposes the cache or state.
-            // I will implement it without answering `pull` for now, as per instructions to remove `memCacheAtom`.
-            // I'll leave the `pull` check but empty or commented.
-          } else if (event.data._type === 'push') {
-            const { rec } = event.data
-            if (rec !== null) {
-              cb(rec)
+            const rec = cache?.get(key)
+            if (rec) {
+              postMessage({ _type: 'push', key, rec })
             }
+          } else if (event.data._type === 'push') {
+            cb(event.data.rec)
           }
         } catch (error) {
           // Message handling error - ignore
@@ -171,7 +147,7 @@ export const reatomPersistBroadcastChannel = (
         }
       }
 
-      channel.addEventListener('message', handler, false)
+      getChannel().addEventListener('message', handler, false)
 
       // Request initial data
       try {
@@ -180,7 +156,7 @@ export const reatomPersistBroadcastChannel = (
         // BroadcastChannel might be unavailable - fail silently
       }
 
-      return () => channel.removeEventListener('message', handler, false)
+      return () => getChannel().removeEventListener('message', handler, false)
     },
   })
 }
@@ -190,9 +166,9 @@ export const reatomPersistBroadcastChannel = (
  * memory storage.
  *
  * Provides real-time cross-tab synchronization using a default
- * BroadcastChannel. Automatically falls back to memory storage in environments
- * where BroadcastChannel is not available (Node.js, older browsers, some secure
- * contexts).
+ * BroadcastChannel, created on first persist read, write, or subscribe.
+ * Automatically falls back to memory storage in environments where
+ * BroadcastChannel is not available (older browsers, some secure contexts).
  *
  * @example
  *   // Simple cross-tab synchronization - changes in one tab appear in others
@@ -241,7 +217,10 @@ export const reatomPersistBroadcastChannel = (
 const initWithBroadcastChannel = () =>
   isBroadcastChannelAvailable
     ? reatomPersistBroadcastChannel(
-        new BroadcastChannel('reatom_withBroadcastChannel_default'),
+        () =>
+          new globalThis.BroadcastChannel(
+            'reatom_withBroadcastChannel_default',
+          ),
       )
     : (reatomPersist(
         createMemStorage({ name: 'withBroadcastChannel' }),

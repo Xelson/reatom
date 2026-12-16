@@ -1,5 +1,4 @@
 import type { Meta, StoryObj } from '@storybook/html'
-import { mswLoader } from 'msw-storybook-addon'
 import { expect, waitFor } from 'storybook/test'
 
 import { button, createActor, heading, role } from '../../../.storybook/helpers'
@@ -52,7 +51,6 @@ const meta = {
   parameters: {
     layout: 'fullscreen',
   },
-  loaders: [mswLoader],
   beforeEach: (ctx) => void I.init(ctx),
 } satisfies Meta
 
@@ -136,12 +134,13 @@ export const WinningDebuggingJourney: Story = {
       const detail = getAdminFrameDetail()
       expect(detail).not.toBeNull()
       expect(detail?.atomName).toBe('winner')
-      expect(detail?.bodyText).toContain('stateX')
+      expect(detail?.bodyText).toContain('"X"')
       expect(detail?.causeChainNames.length ?? 0).toBeGreaterThan(0)
       expect(detail?.hasError).toBe(false)
     })
 
     await searchAdminLogs('')
+    await navigateAdminRoute('State')
 
     await waitFor(() => {
       const adminText = getAdminText()
@@ -190,7 +189,6 @@ export const TimelineAfterWinningGame: Story = {
 
 export const GithubStarsFetchFailure: Story = {
   name: 'GitHub stars fetch failure',
-  loaders: [mswLoader],
   parameters: {
     msw: {
       handlers: {

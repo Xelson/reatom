@@ -1,15 +1,18 @@
 import {
+  type Atom,
   atom,
   clearStack,
   computed,
   context,
   isConnected,
   reatomLinkedList,
+  reatomListFilter,
+  reatomListMap,
   sleep,
   withInit,
   wrap,
 } from '@reatom/core'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 // eslint-disable-next-line unused-imports/no-unused-imports
 import { DEBUG, h, hf, instance, mount } from '.'
@@ -31,7 +34,7 @@ const stripJsxCompilerProps = (value: string) =>
 test('linked list', () =>
   context.start(async () => {
     const list = reatomLinkedList((value: any) => atom(value))
-    const jsxList = list.reatomMap((n) => <span>{n}</span>)
+    const jsxList = reatomListMap(list, (n) => <span>{n}</span>)
     const one = list.create(1)
     const two = list.create(2)
 
@@ -121,6 +124,39 @@ test('linked list createMany', () =>
     )
   }))
 
+test('linked list render keeps changes payload for sibling subscribers', () =>
+  context.start(async () => {
+    const list = reatomLinkedList((value: number) => <span>{value}</span>)
+
+    const container = <div>{list}</div>
+    mount(parent(), container)
+    await wrap(sleep())
+
+    // A sibling consumer applying the same incremental contract as the
+    // renderer (e.g. analytics or scroll-into-view of new rows). It
+    // subscribes after the renderer, so its notification runs later.
+    const seen: number[] = []
+    const unsubscribe = list.subscribe((state) => {
+      for (const change of state.changes) {
+        if (change.kind === 'insert') {
+          for (const node of change.nodes) {
+            seen.push(Number(node.textContent))
+          }
+        }
+      }
+    })
+
+    list.createMany([[1], [2], [3]])
+    await wrap(sleep())
+
+    expect(stripJsxCompilerProps(container.innerHTML)).toBe(
+      '<span>1</span><span>2</span><span>3</span>',
+    )
+    expect(seen).toEqual([1, 2, 3])
+
+    unsubscribe()
+  }))
+
 test('linked list move to head', () =>
   context.start(async () => {
     const list = reatomLinkedList((value: number) => <span>{value}</span>)
@@ -178,10 +214,44 @@ test('linked list removeMany', () =>
     expect(stripJsxCompilerProps(container.innerHTML)).toBe('')
   }))
 
-test('linked list createMany and removeMany with reatomMap', () =>
+test('linked list render inside a function child is not tracked', () =>
+  context.start(async () => {
+    let mapperCalls = 0
+    const list = reatomLinkedList((value: number) => ({ value }), 'list')
+    list.create(1)
+
+    const container = (
+      <div>
+        {() => (
+          <ul>
+            {reatomListMap(
+              list,
+              (node) => {
+                mapperCalls++
+                return <li>{node.value}</li>
+              },
+              'list.views',
+            )}
+          </ul>
+        )}
+      </div>
+    )
+    mount(parent(), container)
+    await wrap(sleep())
+    expect(mapperCalls).toBe(1)
+
+    // A tracked initial read would make the wrapper computed depend on the
+    // list, so this create would recreate the subtree and remap every node.
+    list.create(2)
+    await wrap(sleep())
+    expect(mapperCalls).toBe(2)
+    expect(container.querySelectorAll('li').length).toBe(2)
+  }))
+
+test('linked list createMany and removeMany with reatomListMap', () =>
   context.start(async () => {
     const list = reatomLinkedList((value: number) => atom(value))
-    const jsxList = list.reatomMap((n) => <span>{n}</span>)
+    const jsxList = reatomListMap(list, (n) => <span>{n}</span>)
 
     const container = <div>{jsxList}</div>
     mount(parent(), container)
@@ -200,4 +270,206 @@ test('linked list createMany and removeMany with reatomMap', () =>
     await wrap(sleep())
     expect(parent().innerText).toBe('2')
     expect(list.array()).toEqual([nodes[1]])
+  }))
+
+test('positional fragment runs keep live bindings and retained input focus', () =>
+  context.start(async () => {
+    const value = atom('live', 'run.value')
+    const rows = reatomLinkedList((id: number) => ({ id }), 'run.rows')
+    const views = reatomListMap(
+      rows,
+      (row) => (
+        <>
+          <label>{row.id}</label>
+          <input value={String(row.id)} />
+          {value}
+        </>
+      ),
+      'run.views',
+    )
+    const [a, b, c] = rows.createMany([[1], [2], [3]])
+    const container = <div>{views}</div>
+    const { unmount } = mount(parent(), container)
+    await wrap(sleep())
+    const inputs = container.querySelectorAll('input')
+    inputs[1]!.focus()
+    inputs[1]!.setSelectionRange(0, 1)
+    rows.moveMany([b!, c!], null)
+    await wrap(sleep())
+    expect(
+      [...container.querySelectorAll('label')].map((node) => node.textContent),
+    ).toEqual(['2', '3', '1'])
+    expect(document.activeElement).toBe(inputs[1])
+    expect(inputs[1]!.selectionStart).toBe(0)
+    rows.swap(a!, b!)
+    rows.insertMany([{ id: 4 }, { id: 5 }], c!)
+    await wrap(sleep())
+    value.set('updated')
+    await wrap(sleep())
+    expect(
+      [...container.querySelectorAll('label')].map((node) => node.textContent),
+    ).toEqual(['1', '3', '4', '5', '2'])
+    expect(container.textContent?.match(/updated/g)).toHaveLength(5)
+    expect([...container.querySelectorAll('input')]).toContain(inputs[0])
+    unmount()
+  }))
+
+test('missed versions reconcile live ranges and dispose only removed rows', () =>
+  context.start(async () => {
+    const value = atom('before', 'reconcile.value')
+    const edits = atom(0, 'reconcile.edits')
+    const mounted: string[] = [],
+      removed: string[] = []
+    const list = reatomLinkedList(
+      (id: string) => (
+        <>
+          <label
+            ref={() => {
+              mounted.push(id)
+              return () => {
+                removed.push(id)
+              }
+            }}
+          >
+            {id}
+          </label>
+          <input value={id} on:input={() => edits.set((value) => value + 1)} />
+          {value}
+        </>
+      ),
+      'reconcile.rows',
+    )
+    const [a, b, c] = list.createMany([['a'], ['b'], ['c']])
+    const container = <div>{list}</div>
+    const { unmount } = mount(parent(), container)
+    await wrap(sleep())
+    const aInput = container.querySelector('input')!
+    aInput.focus()
+    aInput.setSelectionRange(0, 1)
+    list.move(c!, null)
+    list.remove(b!)
+    list.create('d')
+    await wrap(sleep())
+    expect(
+      [...container.querySelectorAll('label')].map((node) => node.textContent),
+    ).toEqual(['c', 'a', 'd'])
+    expect(mounted).toEqual(['a', 'b', 'c', 'd'])
+    expect(removed).toEqual(['b'])
+    expect(document.activeElement).toBe(aInput)
+    expect(aInput.selectionEnd).toBe(1)
+    aInput.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(edits()).toBe(1)
+    value.set('after')
+    await wrap(sleep())
+    expect(container.textContent?.match(/after/g)).toHaveLength(3)
+    list.remove(a!)
+    await wrap(sleep())
+    expect(removed).toEqual(['b', 'a'])
+    list.clear()
+    await wrap(sleep())
+    expect(removed).toEqual(['b', 'a', 'c', 'd'])
+    expect(isConnected(value)).toBe(false)
+    unmount()
+  }))
+
+test('linked list replaced before any other change', () =>
+  context.start(async () => {
+    const list = reatomLinkedList(
+      { initState: [<span>1</span>, <span>2</span>] },
+      'replaced',
+    )
+
+    const container = <div>{list}</div>
+    mount(parent(), container)
+    await wrap(sleep())
+    expect(stripJsxCompilerProps(container.innerHTML)).toBe(
+      '<span>1</span><span>2</span>',
+    )
+
+    // A new state does not continue the rendered one: the rows are rebuilt.
+    list.set(list.initiateFromState([<span>3</span>]))
+    await wrap(sleep())
+    expect(stripJsxCompilerProps(container.innerHTML)).toBe('<span>3</span>')
+
+    list.set(list.initiateFromState([<span>4</span>, <span>5</span>]))
+    await wrap(sleep())
+    expect(stripJsxCompilerProps(container.innerHTML)).toBe(
+      '<span>4</span><span>5</span>',
+    )
+  }))
+
+test('a row shown again through a filter is the same live element', () =>
+  context.start(async () => {
+    const list = reatomLinkedList((label: string) => ({ label: atom(label) }))
+    const isHidden = atom(false, 'isHidden')
+    const visible = reatomListFilter(
+      list,
+      computed(() => {
+        const hidden = isHidden()
+        return (row: { label: Atom<string> }) => !hidden
+      }, 'predicate'),
+    )
+    let clicks = 0
+    const render = vi.fn((row: { label: Atom<string> }) => (
+      <p on:click={() => clicks++}>{row.label}</p>
+    ))
+    const rows = reatomListMap(visible, render)
+    const [a] = list.createMany([['a']])
+    const host = parent()
+    const element = <div>{rows}</div>
+    mount(host, element)
+    await wrap(sleep())
+    const first = element.querySelector('p')!
+
+    isHidden.set(true)
+    await wrap(sleep())
+    expect(element.querySelector('p')).toBe(null)
+    // Hidden: suspended, so its listener is inert.
+    first.dispatchEvent(new MouseEvent('click'))
+    expect(clicks).toBe(0)
+    // An update while hidden shows up once the row is shown again.
+    a!.label.set('hidden')
+    isHidden.set(false)
+    await wrap(sleep())
+
+    const shown = element.querySelector('p')!
+    expect(shown).toBe(first)
+    expect(render).toHaveBeenCalledTimes(1)
+    expect(shown.textContent).toBe('hidden')
+    a!.label.set('A!')
+    await wrap(sleep())
+    expect(shown.textContent).toBe('A!')
+    shown.dispatchEvent(new MouseEvent('click'))
+    expect(clicks).toBe(1)
+    element.remove()
+  }))
+
+test('multiple same-tick mutations update DOM incrementally without batch()', () =>
+  context.start(async () => {
+    const list = reatomLinkedList((value: number) => <span>{value}</span>)
+    const container = <div>{list}</div>
+    const { unmount } = mount(parent(), container)
+    await wrap(sleep())
+
+    // Clear and populate in the same tick
+    list.clear()
+    const [a, b, c] = list.createMany([[1], [2], [3]])
+    await wrap(sleep())
+    expect(stripJsxCompilerProps(container.innerHTML)).toBe(
+      '<span>1</span><span>2</span><span>3</span>',
+    )
+
+    // Chain remove, move, create, and swap in a single tick
+    list.remove(b!)
+    list.move(c!, null)
+    const d = list.create(4)
+    list.swap(a!, d)
+    await wrap(sleep())
+
+    expect(stripJsxCompilerProps(container.innerHTML)).toBe(
+      '<span>3</span><span>4</span><span>1</span>',
+    )
+    expect([...container.children]).toEqual([c, d, a])
+
+    unmount()
   }))

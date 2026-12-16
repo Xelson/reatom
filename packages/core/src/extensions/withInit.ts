@@ -48,8 +48,7 @@ export let isInit = (): boolean => {
  *   }
  *
  * @template Target - The atom type that extends AtomLike
- * @param {AtomState<Target>
- *   | ((state: AtomState<Target>) => AtomState<Target>)} init
+ * @param {AtomState<Target> | ((state: AtomState<Target>) => AtomState<Target>)} init
  *   The initial value or a function that returns the initial value based on
  *   current state
  * @returns {Ext<Target>} An extension that can be applied to an atom
@@ -100,11 +99,11 @@ export let withInit = <Target extends AtomLike>(
  * @returns {Ext<Target>} An extension that can be applied to an atom
  */
 export let withInitHook = <Target extends AtomLike>(
-  hook: (initState: AtomState<Target>) => any,
+  hook: (initState: AtomState<Target>, target: Target) => any,
   queue: QueueKind = 'hook',
 ): Ext<Target> =>
   withInit((state) => {
     let frame = top()
-    _enqueue(() => frame.run(hook, frame.state), queue)
+    _enqueue(() => frame.run(hook, frame.state, frame.atom as Target), queue)
     return state
   })

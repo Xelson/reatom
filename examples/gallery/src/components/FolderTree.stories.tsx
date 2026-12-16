@@ -1,0 +1,138 @@
+import type { Meta, StoryObj } from '@storybook/html'
+
+import { mockEmptyFolder, mockFolderTree } from '../__fixtures__/mockData'
+import { Button } from '../design-system'
+import { folderTree, folderTreeSidebarVisible } from '../model'
+import { StoryWrapper } from '../shared/StoryWrapper'
+import { loadGalleryState } from '../shared/testSetup'
+import { createFolderActor } from '../testing/controlsFolders'
+import { FolderTree } from './FolderTree'
+
+function renderTree(tree = mockFolderTree) {
+  loadGalleryState({ tree })
+  folderTreeSidebarVisible.setTrue()
+  return (
+    <StoryWrapper pack="paper" mode="light">
+      <FolderTree />
+    </StoryWrapper>
+  )
+}
+
+export default {
+  title: 'Components/FolderTree',
+  render: () => renderTree(),
+} satisfies Meta
+
+export const WithNestedFolders: StoryObj = {
+  name: 'The tree shows image counts for the root and its child',
+  play: async (context) => {
+    const I = createFolderActor(context)
+    await I.seeFolder('Gallery, 6 images')
+    await I.seeFolder('subfolder, 2 images')
+  },
+}
+
+export const NestedFilmFolders: StoryObj = {
+  name: 'Nested film folders keep even indents and single-line names',
+  render: () => {
+    const roll = {
+      ...mockEmptyFolder,
+      name: '20250122 CyberPunk800T',
+      path: '2025/20250122 CyberPunk800T',
+      imageCount: 36,
+    }
+    const year = {
+      ...mockEmptyFolder,
+      name: '2025',
+      path: '2025',
+      children: [roll],
+      imageCount: 2524,
+    }
+    return renderTree({
+      ...mockEmptyFolder,
+      name: 'film',
+      children: [year],
+      imageCount: 6896,
+    })
+  },
+  play: async (context) => {
+    const I = createFolderActor(context)
+    await I.seeEvenFolderRows(
+      'film, 6896 images',
+      '2025, 2524 images',
+      '20250122 CyberPunk800T, 36 images',
+    )
+  },
+}
+
+export const SingleFolder: StoryObj = {
+  name: 'An empty folder still appears in the tree',
+  render: () => renderTree(mockEmptyFolder),
+  play: async (context) => {
+    const I = createFolderActor(context)
+    await I.seeEmptyFolder('EmptyFolder')
+  },
+}
+
+export const ExpandCollapse: StoryObj = {
+  name: 'Collapsing Gallery hides its child until expanded again',
+  play: async (context) => {
+    const I = createFolderActor(context)
+    await I.seeFolder('subfolder, 2 images')
+    await I.collapseFolder('Gallery')
+    await I.dontSeeFolder('subfolder')
+    await I.expandFolder('Gallery')
+    await I.seeFolder('subfolder, 2 images')
+  },
+}
+
+export const TogglePositionFollowsSidebarWidth: StoryObj = {
+  name: 'The toggle follows the sidebar edge when hidden',
+  play: async (context) => {
+    const I = createFolderActor(context)
+    await I.seeToggleBesideSidebar(8)
+    await I.hideFolderTree()
+    await I.seeToggleAtLeftEdge(8)
+  },
+}
+
+export const ProgressiveRootDiscovery: StoryObj = {
+  name: 'Newly discovered folders appear under the expanded root',
+  render: () => {
+    loadGalleryState({
+      tree: {
+        ...mockFolderTree,
+        loaded: false,
+        images: [],
+        children: [],
+        imageCount: 0,
+      },
+    })
+    return (
+      <StoryWrapper pack="paper" mode="light">
+        <Button
+          label="Publish folder names"
+          onClick={() =>
+            folderTree.set({
+              ...mockFolderTree,
+              images: [],
+              children: mockFolderTree.children.map((child) => ({
+                ...child,
+                images: [],
+              })),
+            })
+          }
+        />
+        <FolderTree />
+      </StoryWrapper>
+    )
+  },
+  play: async (context) => {
+    const I = createFolderActor(context)
+    await I.seeFolder('Gallery, not loaded')
+    await I.dontSeeFolder('subfolder')
+    await I.publishFolderNames()
+    await I.seeExpandedFolder('Gallery')
+    await I.seeFolder('subfolder, 2 images')
+  },
+}

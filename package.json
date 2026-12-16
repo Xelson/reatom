@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "postinstall": "pnpm --filter @reatom/core run build",
-    "prepare": "git config blame.ignoreRevsFile .git-blame-ignore-revs && husky",
-    "test": "pnpm --filter @reatom/core --filter @reatom/react --filter @reatom/jsx --filter @reatom/zod run test",
+    "prepare": "husky && git config blame.ignoreRevsFile .git-blame-ignore-revs",
+    "test": "pnpm --filter @reatom/core --filter @reatom/react --filter @reatom/jsx --filter @reatom/zod --filter @reatom/vite run test",
     "release": "tsx ./tools/publish.ts",
     "reset": "sh ./tools/reset.sh",
     "package-generator": "tsx tools/new-package.ts",
@@ -25,6 +25,7 @@
     "eslint-plugin-unused-imports": "catalog:",
     "globals": "catalog:",
     "husky": "catalog:",
+    "kahraman": "catalog:",
     "prettier": "catalog:",
     "prettier-plugin-astro": "catalog:",
     "prettier-plugin-jsdoc": "catalog:",
@@ -40,7 +41,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/reatom/reatom.git"
+    "url": "https://github.com/reatom/reatom.git"
   },
   "bugs": {
     "url": "https://github.com/reatom/reatom/issues"

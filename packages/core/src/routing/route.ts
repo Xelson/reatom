@@ -4,6 +4,8 @@ import {
   abortVar,
   identity,
   isDeepEqual,
+  isObject,
+  isStandardSchema,
   noop,
   type Rec,
   withAsyncData,
@@ -38,13 +40,12 @@ function assertPromise<T>(value: T): asserts value is Exclude<T, Promise<any>> {
   }
 }
 
-const isStandardSchema = (
-  v: unknown,
-): v is StandardSchemaV1<unknown, unknown> =>
-  v !== null && typeof v === 'object' && '~standard' in v
-
+// A schema may be callable, so `~standard` decides before `typeof`.
 const isCodec = (v: unknown): v is Codec<any, any> =>
-  typeof v === 'object' && v !== null && 'decode' in v && 'encode' in v
+  (isObject(v) || isStandardSchema(v)) && 'decode' in v && 'encode' in v
+
+const isParamsCallback = (v: unknown): v is (params: never) => unknown =>
+  typeof v === 'function' && !isStandardSchema(v)
 
 const validate = (schema: StandardSchemaV1<any>, params: any, name: string) => {
   const validation = schema['~standard'].validate(params)
@@ -62,12 +63,11 @@ const validate = (schema: StandardSchemaV1<any>, params: any, name: string) => {
 
 const validateParams = <Input, Output>(
   validator:
-    | StandardSchemaV1<Input, Output>
-    | ((params: Input) => null | Output),
+    StandardSchemaV1<Input, Output> | ((params: Input) => null | Output),
   params: Input,
   name: string,
 ): Output | null => {
-  return typeof validator === 'function'
+  return isParamsCallback(validator)
     ? validator(params)
     : validate(validator, params, name)
 }
@@ -239,6 +239,7 @@ const createRouteFactory = (parent: RouteAtom | UrlAtom) => {
     } = options
 
     const paramsIsCodec = isCodec(paramsSchema)
+    const paramsIsCallback = isParamsCallback(paramsSchema)
     const searchIsCodec = isCodec(searchSchema)
 
     const layout = optionLayout ?? optionExactRender === false
@@ -271,10 +272,9 @@ const createRouteFactory = (parent: RouteAtom | UrlAtom) => {
     const ownPathParamNames = getPathParamNames(ownSegments)
 
     let parentCachedParams = getParentCachedParams(parent)
-    let cachedParams =
-      typeof paramsSchema === 'function'
-        ? atom(null, `${name}._cachedParams`)
-        : parentCachedParams
+    let cachedParams = paramsIsCallback
+      ? atom(null, `${name}._cachedParams`)
+      : parentCachedParams
 
     const validatePathParams = (routeParams: Rec): Rec => {
       if (!paramsSchema) return routeParams
@@ -373,8 +373,8 @@ const createRouteFactory = (parent: RouteAtom | UrlAtom) => {
       )
     }
 
-    const getUrl = (url: URL, params: void | Rec = {}): URL => {
-      const newUrl = new URL(getPath(params), url)
+    const getUrl = (url: URL, path: string): URL => {
+      const newUrl = new URL(path, url)
       const isPathlessRelativeNavigation = hasNoExplicitPath
 
       if (
@@ -442,8 +442,9 @@ const createRouteFactory = (parent: RouteAtom | UrlAtom) => {
           params = { ...parentParams, ...params }
         }
 
-        const cachedParamsState =
-          typeof paramsSchema === 'function' ? (cachedParams?.() ?? null) : null
+        const cachedParamsState = paramsIsCallback
+          ? (cachedParams?.() ?? null)
+          : null
         if (cachedParamsState) {
           params = { ...cachedParamsState, ...params }
         }
@@ -454,7 +455,7 @@ const createRouteFactory = (parent: RouteAtom | UrlAtom) => {
         try {
           if (!paramsSchema) {
             resultParams = params
-          } else if (typeof paramsSchema === 'function') {
+          } else if (paramsIsCallback) {
             const validatedParams = validateParams(
               paramsSchema,
               params as any,
@@ -515,12 +516,14 @@ const createRouteFactory = (parent: RouteAtom | UrlAtom) => {
     )
 
     const go = action((params: any, replace = false) => {
+      // validate and encode outside the updater: a throw there leaves the error in urlAtom
+      const path = getPath(params)
       return urlAtom.set((url) => {
         cachedParams?.set(params)
         if (cachedParams !== parentCachedParams) {
           setAllParentCachedParams(parent, params, cachedParams)
         }
-        return getUrl(url, params)
+        return getUrl(url, path)
       }, replace)
     }, `${name}.go`).extend((target) => ({
       relative: action((relParams: any, replace = false) => {

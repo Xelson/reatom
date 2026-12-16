@@ -10,12 +10,12 @@ import {
   type Frame,
   isAction,
   isAtom,
-  notify,
   ReatomError,
 } from '@reatom/core'
 import React from 'react'
 import { useSyncExternalStore } from 'react'
 
+import { useNotify } from './notify'
 import { _getComponentDebugName, useFrame } from './reatomComponent'
 
 export const useAtom: {
@@ -25,9 +25,7 @@ export const useAtom: {
     options?: { subscribe?: boolean },
   ): [
     AtomState<Target>,
-    Target extends Atom<any, infer Params>
-      ? (...args: Params) => AtomState<Target>
-      : undefined,
+    Target extends Atom<any, any[]> ? Target['set'] : undefined,
     Target,
     Frame,
   ]
@@ -56,6 +54,7 @@ export const useAtom: {
   const { name, subscribe = true } =
     typeof options === 'string' ? { name: options } : (options ?? {})
   const frame = useFrame()
+  const withNotify = useNotify(frame.root)
   const deps: any[] = [frame]
   if (isAtom(anAtom)) deps.push(anAtom)
 
@@ -75,12 +74,7 @@ export const useAtom: {
     }
 
     const update =
-      'set' in theAtom
-        ? bind((...a: any[]) => {
-            theAtom.set(...a)
-            notify()
-          }, frame)
-        : undefined
+      'set' in theAtom ? withNotify(bind(theAtom.set, frame)) : undefined
 
     return {
       anAtom,
@@ -94,17 +88,13 @@ export const useAtom: {
   ref.anAtom = anAtom
   const { theAtom, depsAtom, update, sub, get } = ref
 
-  if (!isAtom(anAtom)) {
+  if (typeof anAtom === 'function' && !isAtom(anAtom)) {
     const prevDeps = frame.run(depsAtom)
     if (
       userDeps.length !== prevDeps.length ||
       userDeps.some((dep, i) => !Object.is(dep, prevDeps[i]))
     ) {
-      if (theAtom.set) {
-        update?.(theAtom)
-      } else {
-        frame.run(depsAtom.set, userDeps)
-      }
+      frame.run(depsAtom.set, userDeps)
     }
   }
 
@@ -122,6 +112,7 @@ export const useAction = <Params extends any[] = any[], Payload = any>(
   name?: string,
 ): ((...params: Params) => Payload) => {
   const frame = useFrame()
+  const withNotify = useNotify(frame.root)
   deps.push(frame)
   if (isAction(target)) deps.push(target)
   else if (isAtom(target)) {
@@ -139,7 +130,7 @@ export const useAction = <Params extends any[] = any[], Payload = any>(
       )
     }
 
-    return { target, cb: bind(theAction, frame) }
+    return { target, cb: withNotify(bind(theAction, frame)) }
   }, deps)
 
   if (!isAction(target)) {
